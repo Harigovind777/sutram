@@ -1,0 +1,30 @@
+# Virtual environments
+.venv/
+venv/
+
+# Model checkpoints & weights
+checkpoints/
+*.safetensors
+*.bin
+*.pt
+
+# Logs & temporary outputs
+logs/
+*.log
+
+# Processed/generated datasets (keep gold_eval.jsonl and stress_long.jsonl tracked)
+data/processed/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# OS & editor artifacts
+.DS_Store
+.vscode/
+.idea/
