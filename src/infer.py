@@ -104,6 +104,7 @@ class SutramTranslator:
         model_kwargs: dict[str, Any] = {
             "device_map": "auto" if torch.cuda.is_available() else None,
             "torch_dtype": dtype,
+            "attn_implementation": "eager",
         }
         if self.load_in_4bit and torch.cuda.is_available():
             model_kwargs["quantization_config"] = BitsAndBytesConfig(
@@ -144,7 +145,7 @@ class SutramTranslator:
             tokenize=False,
             add_generation_prompt=True,
         )
-        inputs = self._tokenizer(prompt_text, return_tensors="pt")
+        inputs = self._tokenizer(prompt_text, return_tensors="pt", add_special_tokens=False)
         device = next(self._model.parameters()).device
         inputs = {k: v.to(device) for k, v in inputs.items()}
         prompt_len = int(inputs["input_ids"].shape[-1])
@@ -157,11 +158,34 @@ class SutramTranslator:
         if rep_proc is not None:
             logits_processor.append(rep_proc)
 
+        # Preserve Gemma-3's <end_of_turn> stop token alongside <eos> so fine-tuned SFT
+        # adapters terminate cleanly instead of generating until max_new_tokens.
+        eos_ids: list[int] = []
+        raw_gen_eos = getattr(getattr(self._model, "generation_config", None), "eos_token_id", None)
+        if isinstance(raw_gen_eos, int):
+            eos_ids.append(raw_gen_eos)
+        elif isinstance(raw_gen_eos, (list, tuple)):
+            eos_ids.extend(int(x) for x in raw_gen_eos if x is not None)
+        if self._tokenizer.eos_token_id is not None:
+            eos_ids.append(int(self._tokenizer.eos_token_id))
+        eot_id = self._tokenizer.convert_tokens_to_ids("<end_of_turn>")
+        if isinstance(eot_id, int) and eot_id >= 0 and eot_id != self._tokenizer.unk_token_id:
+            eos_ids.append(eot_id)
+        eos_token_id: Any = list(dict.fromkeys(eos_ids)) if eos_ids else self._tokenizer.eos_token_id
+
+        # Scale max_new_tokens proportionally for short chunks while keeping full budget on long chunks
+        chunk_tok_len = max(1, prompt_len - 20)
+        effective_max_new = (
+            min(self.max_new_tokens, max(192, chunk_tok_len * 3))
+            if chunk_tok_len < 400
+            else self.max_new_tokens
+        )
+
         gen_kwargs: dict[str, Any] = {
-            "max_new_tokens": self.max_new_tokens,
+            "max_new_tokens": effective_max_new,
             "do_sample": False,
             "pad_token_id": self._tokenizer.pad_token_id,
-            "eos_token_id": self._tokenizer.eos_token_id,
+            "eos_token_id": eos_token_id,
         }
         if logits_processor:
             gen_kwargs["logits_processor"] = logits_processor

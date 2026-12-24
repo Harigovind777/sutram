@@ -28,3 +28,6 @@ build/
 .DS_Store
 .vscode/
 .idea/
+
+# Personal launch drafts (keep local only)
+docs/LINKEDIN_POST_TEMPLATE.md

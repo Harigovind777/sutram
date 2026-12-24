@@ -46,6 +46,7 @@ from src.loop_detector import (
     map_frequency_to_hf_repetition_penalty,
 )
 from src.noise_aug import ManglishNoiseAugmenter
+from src.translit import malayalam_to_manglish
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -354,6 +355,13 @@ def test_noise_augmenter_batch_preserves_targets() -> None:
     assert result[2]["augmented"] is True
 
 
+def test_malayalam_to_manglish_transliteration() -> None:
+    assert malayalam_to_manglish("ഞാൻ ഇപ്പോൾ എവിടെ ആണ്?") == "njan ippol evide aanu?"
+    assert malayalam_to_manglish("വീട്ടിൽ എല്ലാവർക്കും സുഖമാണോ?") == "veettil ellaavarkkum sukhamaano?"
+    assert malayalam_to_manglish("നാളെ രാവിലെ എട്ട് മണിക്ക് എത്തണം.") == "naale raavile ettu manikku ethanam."
+    assert malayalam_to_manglish("Office-ൽ 10:30 meeting ഉണ്ട്.") == "Office-l 10:30 meeting undu."
+
+
 # ---------------------------------------------------------------------------
 # 4. Dataset schema & zero-leakage tests
 # ---------------------------------------------------------------------------
@@ -430,15 +438,65 @@ def test_split_train_val_is_deterministic_and_leak_free() -> None:
 
 
 def test_repo_gold_and_stress_jsonl_templates_are_valid() -> None:
+    from collections import Counter
+
     gold_path = REPO_ROOT / "data" / "gold_eval.jsonl"
     stress_path = REPO_ROOT / "data" / "stress_long.jsonl"
+    raw_seed_path = REPO_ROOT / "data" / "raw" / "manglish_seed.jsonl"
+    raw_extra_path = REPO_ROOT / "data" / "raw" / "manglish_extra.jsonl"
 
     gold_records = validate_eval_jsonl(gold_path, require_gold_categories=True)
     stress_records = validate_eval_jsonl(stress_path, require_gold_categories=False)
+    raw_combined = validate_eval_jsonl(raw_seed_path, require_gold_categories=True) + validate_eval_jsonl(
+        raw_extra_path, require_gold_categories=True
+    )
 
-    assert len(gold_records) >= 5
-    assert set(GOLD_CATEGORIES).issubset({r["category"] for r in gold_records})
-    assert len(stress_records) >= 2
+    assert len(gold_records) == 50
+    cat_counts = Counter(r["category"] for r in gold_records)
+    assert all(cat_counts[cat] == 10 for cat in GOLD_CATEGORIES)
+
+    assert len(stress_records) == 5
+    multi_chunk_stress = [
+        r for r in stress_records if len(chunk_text(r["input"], max_input_tokens=1800)) >= 2
+    ]
+    assert len(multi_chunk_stress) >= 2
+
+    assert len(raw_combined) == 500
+    assert_zero_leakage(raw_combined, [], gold_records)
+    assert_zero_leakage(raw_combined, [], stress_records)
+
+
+def test_kaggle_notebook_and_gradio_app_cpu_integrity(tmp_path: Path) -> None:
+    nb_path = REPO_ROOT / "notebooks" / "sutram_kaggle_t4.ipynb"
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    assert len(nb["cells"]) >= 8
+
+    import app
+    from scripts.pack_gpu_bundle import pack_bundle
+    from scripts.update_benchmarks import build_category_table, build_overall_table
+
+    assert len(app.DEMO_EXAMPLES) == 5
+
+    out_zip = tmp_path / "bundle.zip"
+    packed_count = pack_bundle(REPO_ROOT, out_zip)
+    assert packed_count >= 15
+    assert out_zip.exists()
+
+    sample_raw = {
+        "overall": {"chrf_pp": 42.1, "bleu": 18.2, "loop_rate_pct": 10.0},
+        "stress": {"overall": {"loop_rate_pct": 40.0}},
+        "categories": {c: {"chrf_pp": 40.0, "bleu": 15.0, "loop_rate_pct": 10.0} for c in GOLD_CATEGORIES},
+    }
+    sample_sutram = {
+        "overall": {"chrf_pp": 61.5, "bleu": 34.0, "loop_rate_pct": 0.0},
+        "stress": {"overall": {"loop_rate_pct": 0.0}},
+        "categories": {c: {"chrf_pp": 60.0, "bleu": 32.0, "loop_rate_pct": 0.0} for c in GOLD_CATEGORIES},
+    }
+    overall_md = build_overall_table(sample_raw, sample_raw, sample_sutram, "68.4 MB")
+    cat_md = build_category_table(sample_raw, sample_sutram)
+    assert "68.4 MB" in overall_md
+    assert "+20.00" in cat_md
 
 
 # ---------------------------------------------------------------------------

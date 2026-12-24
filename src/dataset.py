@@ -310,7 +310,10 @@ def split_train_val(
 
 
 def _cmd_prepare(args: argparse.Namespace) -> int:
-    raw_records = load_jsonl(args.input_file)
+    input_files = args.input_file if isinstance(args.input_file, list) else [args.input_file]
+    raw_records: list[dict[str, Any]] = []
+    for path in input_files:
+        raw_records.extend(load_jsonl(path))
     gold_records = validate_eval_jsonl(args.gold_eval) if args.gold_eval else []
 
     # Exclude any raw record overlapping gold_eval before splitting (never mutates data/raw/)
@@ -319,6 +322,28 @@ def _cmd_prepare(args: argparse.Namespace) -> int:
     removed = len(raw_records) - len(filtered)
 
     train_raw, val_raw = split_train_val(filtered, val_ratio=args.val_ratio, seed=args.seed)
+
+    # Optionally augment ONLY the train split after splitting so validation stays strictly unseen
+    if getattr(args, "augment_train_variants", 0) > 0:
+        from src.noise_aug import ManglishNoiseAugmenter
+
+        augmenter = ManglishNoiseAugmenter(seed=args.seed)
+        augmented = augmenter.augment_pairs(
+            train_raw,
+            variants_per_example=args.augment_train_variants,
+            include_original=True,
+        )
+        # Deduplicate augmented train variants and drop any accidental overlap with val/gold
+        forbidden_norm = gold_norm | {normalize_text(_extract_input_text(r)) for r in val_raw}
+        seen_train: set[str] = set()
+        deduped_train: list[dict[str, Any]] = []
+        for rec in augmented:
+            norm = normalize_text(_extract_input_text(rec))
+            if norm not in seen_train and norm not in forbidden_norm:
+                seen_train.add(norm)
+                deduped_train.append(rec)
+        train_raw = deduped_train
+
     train_chat = [format_chat_record(r["input"], r["target"]) for r in train_raw]
     val_chat = [format_chat_record(r["input"], r["target"]) for r in val_raw]
 
@@ -372,11 +397,23 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     prep = sub.add_parser("prepare", help="Format raw pairs into train/val chat-template JSONL.")
-    prep.add_argument("--input-file", type=Path, required=True, help="Read-only raw pairs JSONL.")
+    prep.add_argument(
+        "--input-file",
+        type=Path,
+        nargs="+",
+        required=True,
+        help="One or more read-only raw pairs JSONL files.",
+    )
     prep.add_argument("--output-dir", type=Path, default=Path("data/processed"))
     prep.add_argument("--gold-eval", type=Path, default=Path("data/gold_eval.jsonl"))
     prep.add_argument("--val-ratio", type=float, default=0.1)
     prep.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    prep.add_argument(
+        "--augment-train-variants",
+        type=int,
+        default=0,
+        help="Optional Kerala Manglish phonetic noise variants to add per train example (train split only).",
+    )
     prep.set_defaults(func=_cmd_prepare)
 
     val = sub.add_parser("validate", help="Validate JSONL schemas and assert zero data leakage.")

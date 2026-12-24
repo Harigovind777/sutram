@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import csv
 import inspect
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -59,18 +60,21 @@ class QLoRATrainConfig:
     logging_steps: int = 10
     save_steps: int = 100
     eval_steps: int = 100
+    completion_only_loss: bool = True
+    load_best_model_at_end: bool = True
     dry_run: bool = False
     push_to_hub: bool = False
     hub_model_id: str = "Harigovind777/Sutram-4B"
 
 
 def detect_compute_precision() -> tuple[bool, bool, str]:
-    """Return (use_bf16, use_fp16, torch_dtype_name) based on available GPU capability."""
+    """Return (use_bf16, use_fp16, torch_dtype_name) based on native GPU compute capability."""
     import torch
 
     if not torch.cuda.is_available():
         return False, False, "float32"
-    if torch.cuda.is_bf16_supported():
+    major, _ = torch.cuda.get_device_capability(0)
+    if major >= 8 and torch.cuda.is_bf16_supported():
         return True, False, "bfloat16"
     return False, True, "float16"
 
@@ -152,6 +156,7 @@ def train_qlora(cfg: QLoRATrainConfig) -> Path:
         quantization_config=bnb_config,
         device_map="auto",
         torch_dtype=compute_dtype,
+        attn_implementation="eager",
     )
     model.config.use_cache = False
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
@@ -179,6 +184,7 @@ def train_qlora(cfg: QLoRATrainConfig) -> Path:
     save_strategy = "no" if cfg.dry_run else "steps"
     logging_steps = 1 if cfg.dry_run else cfg.logging_steps
 
+    sft_sig = inspect.signature(SFTConfig.__init__).parameters
     sft_kwargs: dict[str, Any] = {
         "output_dir": str(run_dir),
         "seed": cfg.seed,
@@ -190,7 +196,6 @@ def train_qlora(cfg: QLoRATrainConfig) -> Path:
         "gradient_accumulation_steps": cfg.gradient_accumulation_steps,
         "learning_rate": cfg.learning_rate,
         "lr_scheduler_type": "cosine",
-        "warmup_ratio": cfg.warmup_ratio,
         "optim": "paged_adamw_8bit",
         "fp16": use_fp16,
         "bf16": use_bf16,
@@ -205,8 +210,12 @@ def train_qlora(cfg: QLoRATrainConfig) -> Path:
         "hub_model_id": cfg.hub_model_id if (cfg.push_to_hub and not cfg.dry_run) else None,
     }
 
-    # Handle minor TRL API naming differences gracefully across versions
-    sft_sig = inspect.signature(SFTConfig.__init__).parameters
+    # Handle transformers 4.x / 5.x & TRL API differences gracefully
+    if "warmup_ratio" in sft_sig:
+        sft_kwargs["warmup_ratio"] = cfg.warmup_ratio
+    elif "warmup_steps" in sft_sig:
+        sft_kwargs["warmup_steps"] = 1 if cfg.dry_run else 10
+
     if "eval_strategy" in sft_sig:
         sft_kwargs["eval_strategy"] = eval_strategy
     elif "evaluation_strategy" in sft_sig:
@@ -219,10 +228,26 @@ def train_qlora(cfg: QLoRATrainConfig) -> Path:
     elif "max_seq_length" in sft_sig:
         sft_kwargs["max_seq_length"] = cfg.max_seq_length
 
-    if "assistant_only_loss" in sft_sig:
+    use_prompt_completion = cfg.completion_only_loss and ("completion_only_loss" in sft_sig)
+    if use_prompt_completion:
+        def _to_prompt_completion(example: dict[str, Any]) -> dict[str, Any]:
+            msgs = example["messages"]
+            return {"prompt": msgs[:-1], "completion": [msgs[-1]]}
+
+        dataset = dataset.map(_to_prompt_completion, remove_columns=["messages"])
+        sft_kwargs["completion_only_loss"] = True
+        print("[SFT] Using prompt/completion format with completion_only_loss=True")
+    elif "assistant_only_loss" in sft_sig:
         sft_kwargs["assistant_only_loss"] = False
 
-    training_args = SFTConfig(**{k: v for k, v in sft_kwargs.items() if v is not None})
+    if cfg.load_best_model_at_end and has_val and not cfg.dry_run and eval_strategy == "steps" and save_strategy == "steps":
+        sft_kwargs["load_best_model_at_end"] = True
+        sft_kwargs["metric_for_best_model"] = "eval_loss"
+        sft_kwargs["greater_is_better"] = False
+
+    training_args = SFTConfig(
+        **{k: v for k, v in sft_kwargs.items() if v is not None and k in sft_sig}
+    )
 
     trainer_sig = inspect.signature(SFTTrainer.__init__).parameters
     trainer_kwargs: dict[str, Any] = {
@@ -245,6 +270,9 @@ def train_qlora(cfg: QLoRATrainConfig) -> Path:
     if not cfg.dry_run:
         trainer.model.save_pretrained(str(final_adapter_dir))
         tokenizer.save_pretrained(str(final_adapter_dir))
+        model_card = Path("MODEL_CARD_SUTRAM_4B.md")
+        if model_card.exists():
+            shutil.copy2(model_card, final_adapter_dir / "README.md")
         print(f"[Saved] Sutram-4B LoRA adapter saved to {final_adapter_dir}")
 
         if cfg.push_to_hub:
@@ -281,6 +309,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=2)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--max-seq-length", type=int, default=2048)
+    parser.add_argument("--eval-steps", type=int, default=100)
+    parser.add_argument("--save-steps", type=int, default=100)
+    parser.add_argument("--no-completion-only-loss", action="store_true")
+    parser.add_argument("--no-load-best-model", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="Run a 2-step GPU smoke test without saving checkpoints.")
     parser.add_argument("--push-to-hub", action="store_true", help="Upload trained adapter to Hugging Face Hub.")
     parser.add_argument("--hub-model-id", default="Harigovind777/Sutram-4B")
@@ -308,6 +340,10 @@ def main(argv: list[str] | None = None) -> int:
         per_device_eval_batch_size=args.batch_size,
         gradient_accumulation_steps=args.grad_accum,
         max_seq_length=args.max_seq_length,
+        eval_steps=args.eval_steps,
+        save_steps=args.save_steps,
+        completion_only_loss=not args.no_completion_only_loss,
+        load_best_model_at_end=not args.no_load_best_model,
         dry_run=args.dry_run,
         push_to_hub=args.push_to_hub,
         hub_model_id=args.hub_model_id,

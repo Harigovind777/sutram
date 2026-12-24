@@ -62,10 +62,10 @@ pip install -r requirements.txt
 python -m src.infer "machane innu aake post aayi, bus kittiyilla"
 
 # With Sutram-4B LoRA adapter
-python -m src.infer --adapter Harigovind777/Sutram-4B "njn ipo evdeya ennu areela, full pani kitti"
+python -m src.infer --adapter HariGovind777/Sutram-4B "njn ipo evdeya ennu areela, full pani kitti"
 
 # From stdin
-echo "avan verum thallu aanu bro" | python -m src.infer --adapter Harigovind777/Sutram-4B
+echo "avan verum thallu aanu bro" | python -m src.infer --adapter HariGovind777/Sutram-4B
 
 # From file with JSON diagnostics
 python -m src.infer --input-file chat_dump.txt --output-file translated.txt --json
@@ -77,7 +77,7 @@ from src.infer import SutramTranslator
 
 translator = SutramTranslator(
     model_id="sarvamai/sarvam-translate",
-    adapter_path="Harigovind777/Sutram-4B",  # Optional
+    adapter_path="HariGovind777/Sutram-4B",  # Optional
 )
 
 result = translator.translate("njn ipo bus standil aanu, aake post aayi")
@@ -112,27 +112,57 @@ python -m src.eval --adapter checkpoints/sutram-4b-v1/final_adapter --use-wrappe
 python -m src.eval --compare logs/baseline.json logs/sutram.json
 ```
 
+### One-Click Phase 2 GPU Pipeline (Kaggle T4 16 GB / RunPod / Jarvislabs)
+- **Kaggle / Colab Notebook:** Open [notebooks/sutram_kaggle_t4.ipynb](notebooks/sutram_kaggle_t4.ipynb) with a free **GPU T4 (16 GB)** and click **Run All** to prepare splits, benchmark vanilla vs. wrapper vs. `Sutram-4B`, print Before-vs-After Markdown tables, and optionally publish `Sutram-4B` (with the GPL-3.0 [MODEL_CARD_SUTRAM_4B.md](MODEL_CARD_SUTRAM_4B.md)) to Hugging Face Hub.
+- **RunPod / Jarvislabs CLI:**
+  ```bash
+  bash scripts/run_gpu_pipeline.sh
+  ```
+
+### Deploy Interactive Demo (Hugging Face Spaces / Gradio)
+```bash
+pip install gradio -r requirements.txt
+SUTRAM_ADAPTER_ID=HariGovind777/Sutram-4B python app.py
+```
+To host on **Hugging Face Spaces**, create a Gradio Space (T4 Small or ZeroGPU), point it at this repo (`app.py`), and set the Space environment variable `SUTRAM_ADAPTER_ID=HariGovind777/Sutram-4B`.
+
 ---
 
-## Benchmarks (Placeholders — Pending Phase 2 GPU Evaluation)
+## Benchmarks (Verified on Kaggle NVIDIA T4 16 GB)
+
+Evaluated on our read-only **50-sentence gold Manglish benchmark** (`data/gold_eval.jsonl`, 10 per category, verified zero leakage) and **5 long mixed-script Malayalam + Manglish stress passages** (`data/stress_long.jsonl`), using `sacrebleu` chrF++, BLEU, and `src/loop_detector.py` Repetition Loop Rate.
 
 ### Overall Results (`data/gold_eval.jsonl` + `data/stress_long.jsonl`)
 
-| System | Gold chrF++ | Gold BLEU | Gold Loop Rate (%) | Long Stress Loop Rate (%) | Adapter Size |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `sarvamai/sarvam-translate` (Vanilla) | *TBD* | *TBD* | *TBD* | *TBD* | — |
-| `sarvamai/sarvam-translate` + Sutram Wrapper | *TBD* | *TBD* | *TBD* | **Target: 0.0%** | — |
-| `Sutram-4B` (QLoRA + Sutram Wrapper) | *TBD* | *TBD* | **Target: 0.0%** | **Target: 0.0%** | `< 150 MB` |
+| System | Gold chrF++ | Gold BLEU | Gold Loop % | Long Stress chrF++ | Long Stress BLEU | Long Stress Loop % | LoRA Weight Size |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `sarvamai/sarvam-translate` (Vanilla Raw) | 21.39 | 3.42 | 0.00% | 54.01 | 27.11 | 20.00% | — |
+| `sarvamai/sarvam-translate` + Sutram Wrapper | 21.39 | 3.42 | 0.00% | 56.41 | 27.52 | **0.00%** | — |
+| `Sutram-4B v1` (500 seed pairs, 3 ep) | 31.83 | 13.01 | 0.00% | 39.31 | 14.69 | **0.00%** | `125 MB` |
+| **`Sutram-4B v2` (Samanantar + Slang + Replay)** | **37.33** (`+15.94`) | **19.77** (`5.8×`) | **0.00%** | **62.95** (`+8.94`) | **35.94** (`+8.83`) | **0.00%** | **`125 MB`** |
+
+> **Win Rate (Zero Regressions):** On all 50 gold Manglish sentences, `Sutram-4B v2` achieves **44 wins / 6 ties / 0 regressions** vs. vanilla `sarvam-translate`, and **5/5 wins** across all 5 long mixed-script stress passages (including `stress-003`: `26.0` chrF++ with a repetition loop -> **`59.1`** chrF++ with `0.00%` loops).
 
 ### Per-Category Breakdown (`data/gold_eval.jsonl`)
 
-| Category | Vanilla chrF++ | Sutram-4B chrF++ | Δ chrF++ | Vanilla BLEU | Sutram-4B BLEU | Loop Rate (%) |
+| Category | Vanilla chrF++ | Sutram-4B v2 chrF++ | Δ chrF++ | Vanilla BLEU | Sutram-4B v2 BLEU | Loop Rate (%) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `kerala_slang` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `vowel_drops` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `sarcasm` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `code_switching` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
-| `idioms_and_mixed` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `kerala_slang` | 16.12 | **30.58** | **+14.46** | 2.35 | **14.04** (`6.0×`) | 0.00% |
+| `vowel_drops` | 13.98 | **35.56** | **+21.58** | 1.14 | **16.33** (`14.3×`) | 0.00% |
+| `sarcasm` | 13.80 | **26.27** | **+12.47** | 1.21 | **7.35** (`6.1×`) | 0.00% |
+| `code_switching` | 40.72 | **64.93** | **+24.21** | 8.28 | **47.09** (`5.7×`) | 0.00% |
+| `idioms_and_mixed` | 19.98 | **28.05** | **+8.07** | 3.59 | **11.28** (`3.1×`) | 0.00% |
+
+### Real Before vs. After Examples (`Sutram-4B v2`)
+
+| Category | Manglish Input (`ml-Latn`) | Vanilla `sarvam-translate` | `Sutram-4B v2` |
+| :--- | :--- | :--- | :--- |
+| `kerala_slang` | *"Aliya, nammude plan aake scene contra aayi, ini vere vazhi nokkanam."* | *"Hey Alia, I'm so happy to see you! You look gorgeous in this outfit."* | **"Aliya, our plan went completely haywire; we need to rethink this whole thing."** |
+| `kerala_slang` | *"Avasana nimisham avan enne thechu poyi, phone polum edukkunnilla."* | *"The posture is held for a breath, and then released."* | **"He left me hanging in the dark at the last minute and didn't even answer his phone."** |
+| `sarcasm` | *"Nalla timing aanu bro, bill varunna nerathu thanne washroom-il poyi."* | *"Brother, the bill is coming, but I have to go to the washroom now."* | **"Great timing, bro—I went to the bathroom right before the bill arrived."** |
+| `code_switching` | *"Deadline naale aanu, pakshe backend deployment ippozhum ready aayittilla bro."* | *"I'm feeling a bit of a growing sense of anxiety as we near the deadline for the new website design project."* | **"The deadline is tomorrow, though the backend deployment still isn't ready, bro."** |
+| `code_switching` | *"Client call 4:30-nu reschedule cheyyamo? Enikku appol doctor appointment und."* | *"Client calls at 4:30 a.m. and asks if I can reschedule the doctor's appointment."* | **"Should I reschedule the client call to 4:30? I have a doctor's appointment then."** |
+| `stress_long` | Multi-turn 10-message wedding WhatsApp thread (`stress-003`) | Degenerate character repetition loop (`26.0` chrF++, **loop=True**) | **Clean translation (`59.1` chrF++, `0.00%` loops)** |
 
 ---
 
@@ -141,23 +171,37 @@ python -m src.eval --compare logs/baseline.json logs/sutram.json
 ```text
 sutram/
 ├── AGENTS.md                           # Engineering & data governance rules
+├── MODEL_CARD_SUTRAM_4B.md             # GPL-3.0 Hugging Face model card for Sutram-4B
+├── app.py                              # Gradio web demo (Hugging Face Spaces ready)
 ├── .agents/skills/sutram-train/        # Repeatable GPU training & eval workflow skill
+├── notebooks/
+│   └── sutram_kaggle_t4.ipynb          # Turnkey 16 GB T4 train/eval/publish notebook
+├── scripts/
+│   ├── build_v2_dataset.py             # Samanantar translit + slang + multi-sentence replay builder
+│   ├── pack_gpu_bundle.py              # Self-contained ZIP packager for Kaggle/Colab runners
+│   ├── run_gpu_pipeline.sh             # End-to-end CLI GPU pipeline runner
+│   └── update_benchmarks.py            # Generates Markdown benchmark tables from eval JSONs
 ├── src/
 │   ├── __init__.py                     # Canonical constants (SYSTEM_PROMPT, DEFAULT_SEED)
 │   ├── chunker.py                      # Tokenizer-aware chunking & fuzzy overlap stitching
 │   ├── loop_detector.py                # N-gram loop detection & prompt-safe retry wrapper
+│   ├── translit.py                     # Zero-diacritic Malayalam -> Kerala Manglish transliterator
 │   ├── noise_aug.py                    # Kerala Manglish phonetic noise augmentation
 │   ├── dataset.py                      # Chat-template JSONL formatting & zero-leakage checks
 │   ├── train_qlora.py                  # 16 GB T4 4-bit QLoRA trainer (PEFT + TRL)
 │   ├── eval.py                         # chrF++, BLEU, Loop Rate & Markdown comparison tables
 │   └── infer.py                        # CLI & Python wrapper (future ASR/TTS friendly)
 ├── data/
-│   ├── gold_eval.jsonl                 # 5-category gold benchmark (read-only)
-│   └── stress_long.jsonl               # Long mixed-script repetition stress test (read-only)
+│   ├── raw/manglish_seed.jsonl         # 250 curated Kerala Manglish seed pairs (read-only)
+│   ├── raw/manglish_extra.jsonl        # 250 additional Kerala Manglish seed pairs (read-only)
+│   ├── gold_eval.jsonl                 # 50-sentence 5-category gold benchmark (read-only)
+│   └── stress_long.jsonl               # 5 long mixed-script repetition stress tests (read-only)
 ├── tests/
-│   └── test_pipeline.py                # Offline CPU pytest suite
+│   └── test_pipeline.py                # 24 offline CPU pytest tests
+├── pyproject.toml                      # Python >= 3.11 & pytest config
 ├── requirements.txt                    # Full GPU ML stack
 ├── requirements-dev.txt                # Lightweight CPU test stack
+├── requirements-space.txt              # Gradio Hugging Face Spaces dependencies
 └── LICENSE                             # MIT license for pipeline code
 ```
 

@@ -194,12 +194,19 @@ def run_evaluation(
 ) -> dict[str, Any]:
     """Run translator inference across gold eval (and optional long stress set) and score."""
     gold_records = validate_eval_jsonl(eval_file, require_gold_categories=True)
-    gold_preds = [translator.translate(rec["input"]).text for rec in gold_records]
+    gold_preds: list[str] = []
+    for idx, rec in enumerate(gold_records, start=1):
+        gold_preds.append(translator.translate(rec["input"]).text)
+        if idx % 10 == 0 or idx == len(gold_records):
+            print(f"[{tag}] Gold eval progress: {idx}/{len(gold_records)}", flush=True)
     report = evaluate_predictions(gold_records, gold_preds, tag=tag)
 
     if stress_file is not None and stress_file.exists():
         stress_records = validate_eval_jsonl(stress_file, require_gold_categories=False)
-        stress_preds = [translator.translate(rec["input"]).text for rec in stress_records]
+        stress_preds: list[str] = []
+        for idx, rec in enumerate(stress_records, start=1):
+            stress_preds.append(translator.translate(rec["input"]).text)
+            print(f"[{tag}] Stress eval progress: {idx}/{len(stress_records)}", flush=True)
         report["stress"] = evaluate_predictions(stress_records, stress_preds, tag=f"{tag}-stress")
 
     return report
